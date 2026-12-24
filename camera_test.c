@@ -132,17 +132,16 @@ static void mainloop(void)
 	}
 }
 
-static void stop_capturing(void)
-{
+static void stop_capturing(void) {
 	enum v4l2_buf_type type;
 
 	type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-	if (-1 == xioctl(fd, VIDIOC_STREAMOFF, &type))
+	if (xioctl(fd, VIDIOC_STREAMOFF, &type) == -1) {
 		errno_exit("VIDIOC_STREAMOFF");
+	}
 }
 
-static void start_capturing(void)
-{
+static void start_capturing(void) {
 	unsigned int i;
 	enum v4l2_buf_type type;
 
@@ -154,12 +153,14 @@ static void start_capturing(void)
 		buf.memory = V4L2_MEMORY_MMAP;
 		buf.index = i;
 
-		if (-1 == xioctl(fd, VIDIOC_QBUF, &buf))
+		if (xioctl(fd, VIDIOC_QBUF, &buf) == -1) {
 			errno_exit("VIDIOC_QBUF");
+		}
 	}
 	type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-	if (-1 == xioctl(fd, VIDIOC_STREAMON, &type))
+	if (xioctl(fd, VIDIOC_STREAMON, &type) == -1) {
 		errno_exit("VIDIOC_STREAMON");
+	}
 }
 
 static void uninit_device(void) {
