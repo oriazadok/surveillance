@@ -13,6 +13,7 @@
 #include <linux/videodev2.h>
 
 #define DEV_NAME "/dev/video0"
+#define OUT_FILE "snap.jpg"
 
 #define CLEAR(x) memset(&(x), 0, sizeof(x))
 
@@ -32,13 +33,12 @@ static void errno_exit(const char *s) {
 	exit(EXIT_FAILURE);
 }
 
-static int xioctl(int fh, int request, void *arg)
-{
+static int xioctl(int fh, int request, void *arg) {
 	int r;
 
 	do {
 		r = ioctl(fh, request, arg);
-	} while (-1 == r && EINTR == errno);
+	} while (r == -1 && errno == EINTR);
 
 	return r;
 }
@@ -51,14 +51,14 @@ static void process_image(const void *p, int size) {
     fprintf(stderr, ".");
 
     if (count == frame_count) {            /* the last frame: camera has settled */
-        FILE *f = fopen("snap.jpg", "wb");
+        FILE *f = fopen(OUT_FILE, "wb");
         if (f == NULL) {
-            perror("snap.jpg");
+            perror(OUT_FILE);
             return;
         }
         fwrite(p, size, 1, f);             /* the frame is already a JPEG */
         fclose(f);
-        fprintf(stderr, "\nsaved snap.jpg (%d bytes)\n", size);
+        fprintf(stderr, "\nsaved %s (%d bytes)\n", OUT_FILE, size);
     }
 }
 
@@ -70,15 +70,10 @@ static int read_frame(void) {
 	buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	buf.memory = V4L2_MEMORY_MMAP;
 
-	if (-1 == xioctl(fd, VIDIOC_DQBUF, &buf)) {
+	if (xioctl(fd, VIDIOC_DQBUF, &buf) == -1) {
 		switch (errno) {
 		case EAGAIN:
 			return 0;
-
-		case EIO:
-			/* Could ignore EIO, see spec. */
-
-			/* fall through */
 
 		default:
 			errno_exit("VIDIOC_DQBUF");
@@ -87,14 +82,14 @@ static int read_frame(void) {
 
 	process_image(buffers[buf.index].start, buf.bytesused);
 
-	if (-1 == xioctl(fd, VIDIOC_QBUF, &buf))
+	if (xioctl(fd, VIDIOC_QBUF, &buf) == -1) {
 		errno_exit("VIDIOC_QBUF");
+	}
 
 	return 1;
 }
 
-static void mainloop(void)
-{
+static void mainloop(void) {
 	unsigned int count;
 
 	count = frame_count;
@@ -114,19 +109,21 @@ static void mainloop(void)
 
 			r = select(fd + 1, &fds, NULL, NULL, &tv);
 
-			if (-1 == r) {
-				if (EINTR == errno)
+			if (r == -1) {
+				if (errno == EINTR) {
 					continue;
+				}
 				errno_exit("select");
 			}
 
-			if (0 == r) {
+			if (r == 0) {
 				fprintf(stderr, "select timeout\n");
 				exit(EXIT_FAILURE);
 			}
 
-			if (read_frame())
+			if (read_frame()) {
 				break;
+			}
 			/* EAGAIN - continue select loop. */
 		}
 	}
