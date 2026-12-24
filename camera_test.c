@@ -1,20 +1,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <assert.h>
-
-#include <getopt.h>             /* getopt_long() */
 
 #include <fcntl.h>              /* low-level i/o */
 #include <unistd.h>
 #include <errno.h>
-#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 
 #include <linux/videodev2.h>
+
+#define DEV_NAME "/dev/video0"
 
 #define CLEAR(x) memset(&(x), 0, sizeof(x))
 
@@ -24,7 +22,6 @@ struct buffer {
 	size_t  length;
 };
 
-static char            *dev_name;
 static int              fd = -1;
 struct buffer          *buffers;
 static unsigned int     n_buffers;
@@ -88,8 +85,6 @@ static int read_frame(void) {
 			errno_exit("VIDIOC_DQBUF");
 		}
 	}
-
-	assert(buf.index < n_buffers);
 
 	process_image(buffers[buf.index].start, buf.bytesused);
 
@@ -178,8 +173,6 @@ static void uninit_device(void)
 	free(buffers);
 }
 
-
-
 static void init_mmap(void)
 {
 	struct v4l2_requestbuffers req;
@@ -192,8 +185,7 @@ static void init_mmap(void)
 
 	if (-1 == xioctl(fd, VIDIOC_REQBUFS, &req)) {
 		if (EINVAL == errno) {
-			fprintf(stderr, "%s does not support "
-					"memory mappingn", dev_name);
+			fprintf(stderr, "%s does not support memory mapping\n", DEV_NAME);
 			exit(EXIT_FAILURE);
 		} else {
 			errno_exit("VIDIOC_REQBUFS");
@@ -202,7 +194,7 @@ static void init_mmap(void)
 
 	if (req.count < 2) {
 		fprintf(stderr, "Insufficient buffer memory on %s\n",
-				dev_name);
+				DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
@@ -238,8 +230,6 @@ static void init_mmap(void)
 	}
 }
 
-
-
 static void init_device(void)
 {
 	struct v4l2_capability cap;
@@ -250,7 +240,7 @@ static void init_device(void)
 
 	if (-1 == xioctl(fd, VIDIOC_QUERYCAP, &cap)) {
 		if (EINVAL == errno) {
-			fprintf(stderr, "%s is no V4L2 device\n", dev_name);
+			fprintf(stderr, "%s is no V4L2 device\n", DEV_NAME);
 			exit(EXIT_FAILURE);
 		} else {
 			errno_exit("VIDIOC_QUERYCAP");
@@ -259,13 +249,13 @@ static void init_device(void)
 
 	if (!(cap.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
 		fprintf(stderr, "%s is no video capture device\n",
-				dev_name);
+				DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
 	if (!(cap.capabilities & V4L2_CAP_STREAMING)) {
 		fprintf(stderr, "%s does not support streaming i/o\n",
-				dev_name);
+				DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
@@ -320,44 +310,23 @@ static void init_device(void)
 	init_mmap();
 }
 
-static void close_device(void)
-{
-	if (-1 == close(fd))
+static void close_device(void) {
+	if (close(fd) == -1) {
 		errno_exit("close");
+	}
 
 	fd = -1;
 }
 
-static void open_device(void)
-{
-	struct stat st;
-
-	if (-1 == stat(dev_name, &st)) {
-		fprintf(stderr, "Cannot identify '%s': %d, %s\n",
-				dev_name, errno, strerror(errno));
-		exit(EXIT_FAILURE);
-	}
-
-	if (!S_ISCHR(st.st_mode)) {
-		fprintf(stderr, "%s is no devicen", dev_name);
-		exit(EXIT_FAILURE);
-	}
-
-	fd = open(dev_name, O_RDWR /* required */ | O_NONBLOCK, 0);
-
-	if (-1 == fd) {
-		fprintf(stderr, "Cannot open '%s': %d, %s\n",
-				dev_name, errno, strerror(errno));
+static void open_device(void) {
+	fd = open(DEV_NAME, O_RDWR | O_NONBLOCK);
+	if (fd == -1) {
+		perror("DEV_NAME");
 		exit(EXIT_FAILURE);
 	}
 }
 
-
-
-
-int main(int argc, char **argv) {
-	dev_name = "/dev/video0";
-
+int main() {
 	open_device();
 	init_device();
 	start_capturing();
