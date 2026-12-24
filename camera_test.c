@@ -28,7 +28,6 @@ static char            *dev_name;
 static int              fd = -1;
 struct buffer          *buffers;
 static unsigned int     n_buffers;
-static int              out_buf;
 static int              frame_count = 70;
 
 static void errno_exit(const char *s)
@@ -48,14 +47,23 @@ static int xioctl(int fh, int request, void *arg)
 	return r;
 }
 
-static void process_image(const void *p, int size)
-{
-	if (out_buf)
-		fwrite(p, size, 1, stdout);
 
-	fflush(stderr);
-	fprintf(stderr, ".");
-	fflush(stdout);
+static void process_image(const void *p, int size) {
+    static int count = 0;      /* keeps its value between calls */
+
+    count++;
+    fprintf(stderr, ".");
+
+    if (count == frame_count) {            /* the last frame: camera has settled */
+        FILE *f = fopen("snap.jpg", "wb");
+        if (f == NULL) {
+            perror("snap.jpg");
+            return;
+        }
+        fwrite(p, size, 1, f);             /* the frame is already a JPEG */
+        fclose(f);
+        fprintf(stderr, "\nsaved snap.jpg (%d bytes)\n", size);
+    }
 }
 
 static int read_frame(void) {
