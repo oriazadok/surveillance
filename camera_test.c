@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <fcntl.h>              /* low-level i/o */
+#include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/types.h>
@@ -27,9 +27,8 @@ struct buffer          *buffers;
 static unsigned int     n_buffers;
 static int              frame_count = 70;
 
-static void errno_exit(const char *s)
-{
-	fprintf(stderr, "%s error %d, %s\n", s, errno, strerror(errno));
+static void errno_exit(const char *s) {
+	perror(s);
 	exit(EXIT_FAILURE);
 }
 
@@ -163,18 +162,18 @@ static void start_capturing(void)
 		errno_exit("VIDIOC_STREAMON");
 }
 
-static void uninit_device(void)
-{
+static void uninit_device(void) {
 	unsigned int i;
-	for (i = 0; i < n_buffers; ++i)
-		if (-1 == munmap(buffers[i].start, buffers[i].length))
+	for (i = 0; i < n_buffers; ++i) {
+		if (munmap(buffers[i].start, buffers[i].length) == -1) {
 			errno_exit("munmap");
+		}
+	}
 
 	free(buffers);
 }
 
-static void init_mmap(void)
-{
+static void init_mmap(void) {
 	struct v4l2_requestbuffers req;
 
 	CLEAR(req);
@@ -183,26 +182,18 @@ static void init_mmap(void)
 	req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	req.memory = V4L2_MEMORY_MMAP;
 
-	if (-1 == xioctl(fd, VIDIOC_REQBUFS, &req)) {
-		if (EINVAL == errno) {
-			fprintf(stderr, "%s does not support memory mapping\n", DEV_NAME);
-			exit(EXIT_FAILURE);
-		} else {
-			errno_exit("VIDIOC_REQBUFS");
-		}
+	if (xioctl(fd, VIDIOC_REQBUFS, &req) == -1) {
+		errno_exit("VIDIOC_REQBUFS");
 	}
 
 	if (req.count < 2) {
-		fprintf(stderr, "Insufficient buffer memory on %s\n",
-				DEV_NAME);
+		fprintf(stderr, "Insufficient buffer memory on %s\n", DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
-	buffers = calloc(req.count, sizeof(*buffers));
-
+	buffers = calloc(req.count, sizeof(struct buffer));
 	if (!buffers) {
-		fprintf(stderr, "Out of memory\n");
-		exit(EXIT_FAILURE);
+		errno_exit("calloc");
 	}
 
 	for (n_buffers = 0; n_buffers < req.count; ++n_buffers) {
@@ -214,8 +205,9 @@ static void init_mmap(void)
 		buf.memory      = V4L2_MEMORY_MMAP;
 		buf.index       = n_buffers;
 
-		if (-1 == xioctl(fd, VIDIOC_QUERYBUF, &buf))
+		if (xioctl(fd, VIDIOC_QUERYBUF, &buf) == -1) {
 			errno_exit("VIDIOC_QUERYBUF");
+		}
 
 		buffers[n_buffers].length = buf.length;
 		buffers[n_buffers].start =
@@ -225,21 +217,18 @@ static void init_mmap(void)
 				MAP_SHARED /* recommended */,
 				fd, buf.m.offset);
 
-		if (MAP_FAILED == buffers[n_buffers].start)
+		if (buffers[n_buffers].start == MAP_FAILED) {
 			errno_exit("mmap");
+		}
 	}
 }
 
-static void init_device(void)
-{
+static void init_device(void) {
 	struct v4l2_capability cap;
-	struct v4l2_cropcap cropcap;
-	struct v4l2_crop crop;
 	struct v4l2_format fmt;
-	unsigned int min;
 
-	if (-1 == xioctl(fd, VIDIOC_QUERYCAP, &cap)) {
-		if (EINVAL == errno) {
+	if (xioctl(fd, VIDIOC_QUERYCAP, &cap) == -1) {
+		if (errno == EINVAL) {
 			fprintf(stderr, "%s is no V4L2 device\n", DEV_NAME);
 			exit(EXIT_FAILURE);
 		} else {
@@ -248,64 +237,28 @@ static void init_device(void)
 	}
 
 	if (!(cap.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
-		fprintf(stderr, "%s is no video capture device\n",
-				DEV_NAME);
+		fprintf(stderr, "%s is no video capture device\n", DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
 	if (!(cap.capabilities & V4L2_CAP_STREAMING)) {
-		fprintf(stderr, "%s does not support streaming i/o\n",
-				DEV_NAME);
+		fprintf(stderr, "%s does not support streaming i/o\n", DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
-	/* Select video input, video standard and tune here. */
-
-
-	CLEAR(cropcap);
-
-	cropcap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-
-	if (0 == xioctl(fd, VIDIOC_CROPCAP, &cropcap)) {
-		crop.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-		crop.c = cropcap.defrect; /* reset to default */
-
-		if (-1 == xioctl(fd, VIDIOC_S_CROP, &crop)) {
-			switch (errno) {
-			case EINVAL:
-				/* Cropping not supported. */
-				break;
-			default:
-				/* Errors ignored. */
-				break;
-			}
-		}
-	} else {
-		/* Errors ignored. */
-	}
-
 	CLEAR(fmt);
-
 	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	fmt.fmt.pix.width       = 1280;
 	fmt.fmt.pix.height      = 720;
 	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;   /* camera sends JPEG frames */
 	fmt.fmt.pix.field       = V4L2_FIELD_ANY;
 
-	if (-1 == xioctl(fd, VIDIOC_S_FMT, &fmt))
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt) == -1) {
 		errno_exit("VIDIOC_S_FMT");
+	}
 
 	/* VIDIOC_S_FMT may change width and height: show what we got */
 	fprintf(stderr, "format: %ux%u\n", fmt.fmt.pix.width, fmt.fmt.pix.height);
-
-	/* Buggy driver paranoia. */
-	min = fmt.fmt.pix.width * 2;
-	if (fmt.fmt.pix.bytesperline < min)
-		fmt.fmt.pix.bytesperline = min;
-	min = fmt.fmt.pix.bytesperline * fmt.fmt.pix.height;
-	if (fmt.fmt.pix.sizeimage < min)
-		fmt.fmt.pix.sizeimage = min;
-
 
 	init_mmap();
 }
@@ -337,4 +290,3 @@ int main() {
 	fprintf(stderr, "\n");
 	return 0;
 }
-
