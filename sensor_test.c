@@ -4,7 +4,6 @@
 #include "sensor.h"
 
 
-
 int main() {
 
     sensor_t sensor;
@@ -18,7 +17,7 @@ int main() {
         
         cm = sensor_measure(&sensor);
 
-        printf("dis: %.1f cm\n", cm);
+        printf("distance: %.1f cm\n", cm);
 
         usleep(10000);
     }
