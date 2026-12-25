@@ -15,11 +15,6 @@
 
 #define CLEAR(x) memset(&(x), 0, sizeof(x))
 
-static void errno_exit(const char *s) {
-	perror(s);
-	exit(EXIT_FAILURE);
-}
-
 static int xioctl(int fh, int request, void *arg) {
 	int r;
 
@@ -30,100 +25,77 @@ static int xioctl(int fh, int request, void *arg) {
 	return r;
 }
 
+static int save_frame(const char *path, const void *p, size_t size) {
+    FILE *f = fopen(path, "wb");
+    int saved_errno;
 
-static void process_image(const void *p, int size) {
-    static int count = 0;      /* keeps its value between calls */
-
-    count++;
-
-    if (count == frame_count) {            /* the last frame: camera has settled */
-        FILE *f = fopen(OUT_FILE, "wb");
-        if (f == NULL) {
-            perror(OUT_FILE);
-            return;
-        }
-        fwrite(p, size, 1, f);             /* the frame is already a JPEG */
-        fclose(f);
-        fprintf(stderr, "saved %s (%d bytes)\n", OUT_FILE, size);
+    if (f == NULL) {
+        return -1;
     }
+
+    if (fwrite(p, size, 1, f) != 1) {
+        saved_errno = errno;
+        fclose(f);
+        errno = saved_errno;
+        return -1;
+    }
+    return fclose(f);
 }
 
-static int read_frame(void) {
-	struct v4l2_buffer buf;
-
-	CLEAR(buf);
-	buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-	buf.memory = V4L2_MEMORY_MMAP;
-
-	// Take a full buffer from the driver (it tells us which one: buf.index)
-	if (xioctl(fd, VIDIOC_DQBUF, &buf) == -1) {
-		switch (errno) {
-		case EAGAIN:
-			return 0;
-
-		default:
-			errno_exit("VIDIOC_DQBUF");
-		}
-	}
-
-	// Use the frame: it's at buffers[index].start, bytesused bytes long 
-	process_image(buffers[buf.index].start, buf.bytesused);
-
-	// Give the buffer back to the driver so it can be filled again
-	if (xioctl(fd, VIDIOC_QBUF, &buf) == -1) {
-		errno_exit("VIDIOC_QBUF");
-	}
-
-	// got a frame
-	return 1;
+static int take_frame(camera_t *cam, struct v4l2_buffer *buf) {
+    CLEAR(*buf);
+    buf->type   = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    buf->memory = V4L2_MEMORY_MMAP;
+    return xioctl(cam->fd, VIDIOC_DQBUF, buf);
 }
 
-static void mainloop(void) {
-	unsigned int count;
+static int flush_frames(camera_t *cam) {
+    struct v4l2_buffer buf;
 
-	count = frame_count;
+    while (take_frame(cam, &buf) == 0) {
+        if (xioctl(cam->fd, VIDIOC_QBUF, &buf) == -1) {
+            return -1;
+        }
+    }
+    return (errno == EAGAIN) ? 0 : -1;   /* EAGAIN = queue is empty */
+}
 
-	// Take frame_count frames, one at a time
-	while (count-- > 0) {
+static int wait_frame(camera_t *cam) {
+    fd_set fds;
+    struct timeval tv;
+    int r;
 
-		// Keep trying until one frame is taken
-		for (;;) {
-			fd_set fds;
-			struct timeval tv;
-			int r;
+    // Wait until one frame is ready
+    // (retry if interrupted by a signal)
+    for (;;) {
 
-			// Watch only the camera
-			FD_ZERO(&fds);
-			FD_SET(fd, &fds);
+        // Watch only the camera
+        FD_ZERO(&fds);
+        FD_SET(cam->fd, &fds);
 
-			/* Timeout. */
-			tv.tv_sec = 2;
-			tv.tv_usec = 0;
+        /* Timeout. */
+        tv.tv_sec = 2;
+        tv.tv_usec = 0;
 
-			// Sleep until a frame is ready (or timeout)
-			r = select(fd + 1, &fds, NULL, NULL, &tv);
+        // Sleep until a frame is ready (or timeout)
+        r = select(cam->fd + 1, &fds, NULL, NULL, &tv);
 
-			if (r == -1) {
+        //interrupted by a signal: wait again
+        if (r == -1 && errno == EINTR) {
+            continue;	
+        }
+        
+        if (r == -1) {
+            return -1;
+        }
 
-				//interrupted by a signal: wait again
-				if (errno == EINTR) {
-					continue;	
-				}
-				errno_exit("select");
-			}
+        if (r == 0) {
+            errno = ETIMEDOUT;      /* no frame for 2 s */
+            return -1;
+        }
 
-			// No frame for 2 seconds: camera stuck
-			if (r == 0) {
-				fprintf(stderr, "select timeout\n");
-				exit(EXIT_FAILURE);
-			}
-
-			// Take the frame; 0 means not ready after all, so wait again
-			if (read_frame()) {
-				break;
-			}
-		}
-	}
+        return 0;
+    }
 }
 
 static void stop_capturing(camera_t *cam) {
@@ -254,8 +226,8 @@ static int init_device(camera_t *cam) {
 	// Ask for MJPEG frames at 1280x720 (each frame is a JPEG)
 	CLEAR(fmt);
 	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-	fmt.fmt.pix.width       = 1280;
-	fmt.fmt.pix.height      = 720;
+	fmt.fmt.pix.width       = CAMERA_WIDTH;
+	fmt.fmt.pix.height      = CAMERA_HEIGHT;
 	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;   /* camera sends JPEG frames */
 	fmt.fmt.pix.field       = V4L2_FIELD_ANY;
 
@@ -293,6 +265,7 @@ static int open_device(camera_t *cam) {
 int camera_init(camera_t *cam) {
 
     int saved_errno;
+    unsigned int i;
 
     cam->fd = -1;
     cam->buffers = NULL;
@@ -310,6 +283,26 @@ int camera_init(camera_t *cam) {
         goto fail;
     }
 
+    // Skip the first frames so exposure and colors settle
+    for (i = 0; i < CAMERA_FRAME_COUNT; i++) {
+        struct v4l2_buffer buf;
+
+        // Wait for a frame
+        if (wait_frame(cam) == -1) {
+            goto fail;
+        }
+        
+        // Take it (DQBUF)
+        if (take_frame(cam, &buf) == -1) {
+            goto fail;
+        }
+
+        // Give it right back
+        if(xioctl(cam->fd, VIDIOC_QBUF, &buf) == -1) {
+            goto fail;
+        }         
+    }
+
     return 0;
 
     fail:
@@ -318,12 +311,35 @@ int camera_init(camera_t *cam) {
         errno = saved_errno;
 
         return -1;
-
 }
 
 int camera_capture(camera_t *cam, const char *path) {
-    mainloop();
-    return 0;
+    struct v4l2_buffer buf;
+    int ret, saved_errno;
+
+    // Throw away old frames
+    if (flush_frames(cam) == -1)
+        return -1;
+
+    // Wait for a new frame and take it
+    for (;;) {
+        if (wait_frame(cam) == -1)
+            return -1;
+        if (take_frame(cam, &buf) == 0)
+            break;
+        if (errno != EAGAIN)
+            return -1;
+    }
+
+    /* Save it, then give the buffer back */
+    ret = save_frame(path, cam->buffers[buf.index].start, buf.bytesused);
+    saved_errno = errno;
+    if(xioctl(cam->fd, VIDIOC_QBUF, &buf) == -1 && ret == 0) {
+        return -1;
+    }
+    errno = saved_errno;
+
+    return ret;
 }
 
 void camera_destroy(camera_t *cam) {
