@@ -2,11 +2,16 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <errno.h>
 #include <signal.h>
 #include <pthread.h>
 
 #include "sensor.h"
 #include "camera.h"
+
+#define PHOTO_DIR "/root/surveillance_photos"
 
 static sensor_t sensor;
 static camera_t cam;
@@ -20,6 +25,18 @@ static int triggered;
 static void signal_handler(int sig) {
     (void)sig;
     running = 0;
+}
+
+static void make_photo_path(char *path, size_t size) {
+    time_t now = time(NULL);          /* seconds since 1970 */
+    struct tm tm;
+
+    localtime_r(&now, &tm);           /* convert to date fields */
+    snprintf(path, size, PHOTO_DIR "/%04d%02d%02d_%02d%02d%02d.jpg",
+            tm.tm_year + 1900,       /* years since 1900 */
+            tm.tm_mon + 1,           /* months are 0-11 */
+            tm.tm_mday,
+            tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
 void* sensor_thread(void *arg) {
@@ -52,6 +69,8 @@ void* sensor_thread(void *arg) {
 
 void* camera_thread(void *arg) {
 
+    char path[64] = { 0 };
+
 
     while(running) {
 
@@ -66,7 +85,8 @@ void* camera_thread(void *arg) {
             break;
         }
 
-        if(camera_capture(&cam, "snap.jpg") == -1) {
+        make_photo_path(path, sizeof(path));
+        if(camera_capture(&cam, path) == -1) {
             perror("camera_capture");
         } else {
             printf("saved photo\n");
@@ -94,6 +114,12 @@ int main() {
         sensor_destroy(&sensor);
 		return 1;
 	}
+
+    /* Create the photo folder (fine if it already exists) */
+    if (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST) {
+        perror(PHOTO_DIR);
+        return 1;
+    }
         
     pthread_t sensor_tid, camera_tid;
     if(pthread_create(&sensor_tid, NULL, sensor_thread, NULL) != 0) {
