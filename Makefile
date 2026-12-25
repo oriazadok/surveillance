@@ -12,9 +12,14 @@ sensor_test.o: sensor.h sensor_test.c
 sensor.o: sensor.h sensor.c
 	$(CC) $(CFLAGS) -c sensor.c
 
-camera_test: camera_test.c
-	$(CC) $(CFLAGS) -o camera_test camera_test.c
+camera_test: camera_test.o camera.o
+	$(CC) $(CFLAGS) -o camera_test camera_test.o camera.o
 
+camera_test.o: camera.h camera_test.c
+	$(CC) $(CFLAGS) -c camera_test.c
+
+camera.o: camera.h camera.c
+	$(CC) $(CFLAGS) -c camera.c
 
 clean: 
 	rm sensor_test camera_test *.o
