@@ -5,7 +5,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
-#include <sys/types.h>
 #include <sys/time.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
@@ -24,9 +23,9 @@ struct buffer {
 };
 
 static int              fd = -1;
-struct buffer          *buffers;
+static struct buffer    *buffers;
 static unsigned int     n_buffers;
-static int              frame_count = 70;
+static int              frame_count = 10;
 
 static void errno_exit(const char *s) {
 	perror(s);
@@ -48,7 +47,6 @@ static void process_image(const void *p, int size) {
     static int count = 0;      /* keeps its value between calls */
 
     count++;
-    fprintf(stderr, ".");
 
     if (count == frame_count) {            /* the last frame: camera has settled */
         FILE *f = fopen(OUT_FILE, "wb");
@@ -58,7 +56,7 @@ static void process_image(const void *p, int size) {
         }
         fwrite(p, size, 1, f);             /* the frame is already a JPEG */
         fclose(f);
-        fprintf(stderr, "\nsaved %s (%d bytes)\n", OUT_FILE, size);
+        fprintf(stderr, "saved %s (%d bytes)\n", OUT_FILE, size);
     }
 }
 
@@ -66,10 +64,10 @@ static int read_frame(void) {
 	struct v4l2_buffer buf;
 
 	CLEAR(buf);
-
 	buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	buf.memory = V4L2_MEMORY_MMAP;
 
+	// Take a full buffer from the driver (it tells us which one: buf.index)
 	if (xioctl(fd, VIDIOC_DQBUF, &buf) == -1) {
 		switch (errno) {
 		case EAGAIN:
@@ -80,12 +78,15 @@ static int read_frame(void) {
 		}
 	}
 
+	// Use the frame: it's at buffers[index].start, bytesused bytes long 
 	process_image(buffers[buf.index].start, buf.bytesused);
 
+	// Give the buffer back to the driver so it can be filled again
 	if (xioctl(fd, VIDIOC_QBUF, &buf) == -1) {
 		errno_exit("VIDIOC_QBUF");
 	}
 
+	// got a frame
 	return 1;
 }
 
@@ -94,12 +95,16 @@ static void mainloop(void) {
 
 	count = frame_count;
 
+	// Take frame_count frames, one at a time
 	while (count-- > 0) {
+
+		// Keep trying until one frame is taken
 		for (;;) {
 			fd_set fds;
 			struct timeval tv;
 			int r;
 
+			// Watch only the camera
 			FD_ZERO(&fds);
 			FD_SET(fd, &fds);
 
@@ -107,24 +112,28 @@ static void mainloop(void) {
 			tv.tv_sec = 2;
 			tv.tv_usec = 0;
 
+			// Sleep until a frame is ready (or timeout)
 			r = select(fd + 1, &fds, NULL, NULL, &tv);
 
 			if (r == -1) {
+
+				//interrupted by a signal: wait again
 				if (errno == EINTR) {
-					continue;
+					continue;	
 				}
 				errno_exit("select");
 			}
 
+			// No frame for 2 seconds: camera stuck
 			if (r == 0) {
 				fprintf(stderr, "select timeout\n");
 				exit(EXIT_FAILURE);
 			}
 
+			// Take the frame; 0 means not ready after all, so wait again
 			if (read_frame()) {
 				break;
 			}
-			/* EAGAIN - continue select loop. */
 		}
 	}
 }
@@ -142,6 +151,7 @@ static void start_capturing(void) {
 	unsigned int i;
 	enum v4l2_buf_type type;
 
+	// Give all the empty buffers to the driver to fill 
 	for (i = 0; i < n_buffers; ++i) {
 		struct v4l2_buffer buf;
 
@@ -154,6 +164,8 @@ static void start_capturing(void) {
 			errno_exit("VIDIOC_QBUF");
 		}
 	}
+
+	//  Start the camera: frames now flow into the queued buffers
 	type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	if (xioctl(fd, VIDIOC_STREAMON, &type) == -1) {
 		errno_exit("VIDIOC_STREAMON");
@@ -174,8 +186,8 @@ static void uninit_device(void) {
 static void init_mmap(void) {
 	struct v4l2_requestbuffers req;
 
+	// Ask the driver to create 4 frame buffers (driver allocates the memory)
 	CLEAR(req);
-
 	req.count = 4;
 	req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	req.memory = V4L2_MEMORY_MMAP;
@@ -184,6 +196,7 @@ static void init_mmap(void) {
 		errno_exit("VIDIOC_REQBUFS");
 	}
 
+	// The driver may give fewer: we need at least 2
 	if (req.count < 2) {
 		fprintf(stderr, "Insufficient buffer memory on %s\n", DEV_NAME);
 		exit(EXIT_FAILURE);
@@ -194,11 +207,11 @@ static void init_mmap(void) {
 		errno_exit("calloc");
 	}
 
+	// For each buffer: ask where it is, then map it into our memory 
 	for (n_buffers = 0; n_buffers < req.count; ++n_buffers) {
 		struct v4l2_buffer buf;
 
 		CLEAR(buf);
-
 		buf.type        = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 		buf.memory      = V4L2_MEMORY_MMAP;
 		buf.index       = n_buffers;
@@ -207,6 +220,7 @@ static void init_mmap(void) {
 			errno_exit("VIDIOC_QUERYBUF");
 		}
 
+		// Map it: we see the same memory the camera writes to (no copy)
 		buffers[n_buffers].length = buf.length;
 		buffers[n_buffers].start =
 			mmap(NULL /* start anywhere */,
@@ -225,6 +239,7 @@ static void init_device(void) {
 	struct v4l2_capability cap;
 	struct v4l2_format fmt;
 
+	// Ask the driver what this device is and what it can do
 	if (xioctl(fd, VIDIOC_QUERYCAP, &cap) == -1) {
 		if (errno == EINVAL) {
 			fprintf(stderr, "%s is no V4L2 device\n", DEV_NAME);
@@ -234,16 +249,19 @@ static void init_device(void) {
 		}
 	}
 
+	// Make sure it can capture video
 	if (!(cap.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
 		fprintf(stderr, "%s is no video capture device\n", DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
+	// Make sure it supports streaming (buffers + mmap)
 	if (!(cap.capabilities & V4L2_CAP_STREAMING)) {
 		fprintf(stderr, "%s does not support streaming i/o\n", DEV_NAME);
 		exit(EXIT_FAILURE);
 	}
 
+	// Ask for MJPEG frames at 1280x720 (each frame is a JPEG)
 	CLEAR(fmt);
 	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	fmt.fmt.pix.width       = 1280;
@@ -272,12 +290,11 @@ static void close_device(void) {
 static void open_device(void) {
 	fd = open(DEV_NAME, O_RDWR | O_NONBLOCK);
 	if (fd == -1) {
-		perror("DEV_NAME");
-		exit(EXIT_FAILURE);
+		errno_exit(DEV_NAME);
 	}
 }
 
-int main() {
+int main(void) {
 	open_device();
 	init_device();
 	start_capturing();
@@ -285,6 +302,5 @@ int main() {
 	stop_capturing();
 	uninit_device();
 	close_device();
-	fprintf(stderr, "\n");
 	return 0;
 }
