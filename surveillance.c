@@ -16,6 +16,8 @@
 #include "sensor.h"
 #include "camera.h"
 
+#define CLOSE_READINGS_NEEDED 3
+
 #define PHOTO_DIR "/root/surveillance_photos"
 
 #define PHONE_IP "10.0.0.10"
@@ -53,8 +55,6 @@ static int send_data(int fd, const void *data, size_t len) {
     }
     return 0;
 }
-
-
 
 static int send_over_socket(int fd, const char *ip, int port, const char *data, size_t size) {
     struct sockaddr_in addr;
@@ -174,7 +174,6 @@ static int send_image(const char *ip, int port, const char *path) {
     return ret;
 }
 
-
 static void make_photo_path(char *path, size_t size) {
     time_t now = time(NULL);          /* seconds since 1970 */
     struct tm tm;
@@ -190,13 +189,23 @@ static void make_photo_path(char *path, size_t size) {
 void* sensor_thread(void *arg) {
 
     double distance;
+    int close_count = 0;
 
     while(running) {
         
         distance = sensor_measure(&sensor);
         printf("distance: %.1f cm\n", distance);
 
+        // Count close readings in a row; any other reading resets the count
         if(0 <= distance && distance < 100.0) {
+            close_count++;
+        } else {
+            close_count = 0;
+        }
+
+        if(close_count >= CLOSE_READINGS_NEEDED) {
+            close_count = 0;
+
             pthread_mutex_lock(&lock);
             triggered = 1;
             pthread_cond_signal(&cond);
@@ -236,6 +245,7 @@ void* camera_thread(void *arg) {
         make_photo_path(path, sizeof(path));
         if(camera_capture(&cam, path) == -1) {
             perror("camera_capture");
+            continue;
         } else {
             printf("saved photo\n");
         }
@@ -265,6 +275,11 @@ int main() {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    // Create the photo folder (fine if it already exists)
+    if (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST) {
+        perror(PHOTO_DIR);
+        return 1;
+    }
 
     if(sensor_init(&sensor, 0, 0) == -1) {
         perror("sensor_init");
@@ -275,12 +290,6 @@ int main() {
         sensor_destroy(&sensor);
 		return 1;
 	}
-
-    /* Create the photo folder (fine if it already exists) */
-    if (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST) {
-        perror(PHOTO_DIR);
-        return 1;
-    }
         
     pthread_t sensor_tid, camera_tid;
     if(pthread_create(&sensor_tid, NULL, sensor_thread, NULL) != 0) {
