@@ -7,11 +7,14 @@
 #define TRIG_GPIO 23
 #define ECHO_GPIO 24
 
+#define SENSOR_TIMEOUT_US 25000
+#define SENSOR_MAX_CM 400.0
+
 #define SENSOR_OUT_OF_RANGE     (-1.0)  // sensor answered, but nothing within range
 
 // Error values
-#define SENSOR_ERR_NO_RESPONSE  (-2.0)  // Echo never went high: sensor did not answer the trigger
-#define SENSOR_ERR_GPIO         (-3.0)  // a libgpiod call failed 
+#define SENSOR_ERR_NO_PULSE     (-2.0)  // No Echo pulse after the trigger: sensor not answering, wire disconnected, or pulse missed
+#define SENSOR_ERR_GPIO         (-3.0)  // A libgpiod call failed 
 
 typedef struct {
     struct gpiod_chip *chip;
@@ -31,7 +34,7 @@ int sensor_init(sensor_t *s, unsigned int trig_line, unsigned int echo_line);
  * Returns:
  *   >= 0                    the distance in centimeters
  *   SENSOR_OUT_OF_RANGE     nothing within range (Echo pulse too long); normal, not an error
- *   SENSOR_ERR_NO_RESPONSE  the sensor did not answer the trigger
+ *   SENSOR_ERR_NO_PULSE     no Echo pulse after the trigger the trigger
  *   SENSOR_ERR_GPIO         a libgpiod call failed; errno is set
  */
 double sensor_measure(sensor_t *s);

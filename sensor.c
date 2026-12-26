@@ -59,7 +59,7 @@ int sensor_init(sensor_t *s, unsigned int trig_line, unsigned int echo_line) {
 
 double sensor_measure(sensor_t *s) {
 
-    struct timespec start, end;
+    struct timespec wait_start, start, end;
     int value;
 
     // Trigger pulse
@@ -75,12 +75,17 @@ double sensor_measure(sensor_t *s) {
     
     // We wait the 8 beeps to finish 
     // and this is the start of the measure
+    clock_gettime(CLOCK_MONOTONIC, &wait_start);
     do {
         value = gpiod_line_get_value(s->echo);
         if(value < 0) {
             return SENSOR_ERR_GPIO;
         }
         clock_gettime(CLOCK_MONOTONIC, &start);
+
+        if(elapsed_us(&wait_start, &start) > SENSOR_TIMEOUT_US) {
+            return SENSOR_ERR_NO_PULSE;
+        }
 
     } while(value == 0);
 
@@ -93,11 +98,20 @@ double sensor_measure(sensor_t *s) {
         }
         clock_gettime(CLOCK_MONOTONIC, &end);
 
+        if(elapsed_us(&start, &end) > SENSOR_TIMEOUT_US) {
+            return SENSOR_OUT_OF_RANGE;
+        }
+
     } while(value == 1);
 
     // Calculate the distance
     long time_passed = elapsed_us(&start, &end);
     double distance_cm = time_passed / 58.0;
+
+    // Above the sensor's range: reflections, not a real distance
+    if(distance_cm > SENSOR_MAX_CM) {
+        return SENSOR_OUT_OF_RANGE;
+    }
 
     return distance_cm;
 }

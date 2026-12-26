@@ -7,7 +7,7 @@
 int main() {
 
     sensor_t sensor;
-    double cm;
+    double distance;
 
     sensor_init(&sensor, 0, 0);
 
@@ -15,11 +15,19 @@ int main() {
 
     while(1) {
         
-        cm = sensor_measure(&sensor);
+        distance = sensor_measure(&sensor);
 
-        printf("distance: %.1f cm\n", cm);
+        if(distance == SENSOR_ERR_NO_PULSE) {
+            printf("sensor: no response\n");
+        } else if(distance == SENSOR_ERR_GPIO) {
+            perror("sensor: gpio");
+        } else if(distance == SENSOR_OUT_OF_RANGE) {
+            printf("distance: out of range\n");
+        } else {
+            printf("distance: %.1f cm\n", distance);
+        }
 
-        usleep(10000);
+        usleep(100000);
     }
 
     sensor_destroy(&sensor);
