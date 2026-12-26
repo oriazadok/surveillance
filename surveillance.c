@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <stdint.h>
@@ -19,6 +20,7 @@
 #define CLOSE_READINGS_NEEDED 3
 
 #define PHOTO_DIR "/root/surveillance_photos"
+#define MAX_PHOTOS 100
 
 #define PHONE_IP "10.0.0.10"
 #define PHONE_PORT 8456
@@ -37,6 +39,48 @@ static int triggered;
 static void signal_handler(int sig) {
     (void)sig;
     running = 0;
+}
+
+static void delete_oldest_photos(void) {
+    DIR *dir;
+    struct dirent *entry;
+    char oldest[256];
+    char path[300];
+    int count;
+
+    while(1) {
+        dir = opendir(PHOTO_DIR);
+        if(dir == NULL) {
+            perror(PHOTO_DIR);
+            return;
+        }
+
+        // Count the photos and find the oldest one
+        count = 0;
+        oldest[0] = '\0';
+        while((entry = readdir(dir)) != NULL) {
+            if(strstr(entry->d_name, ".jpg") == NULL) {
+                continue;                       // not a photo (".", "..", others)
+            }
+            count++;
+            if(oldest[0] == '\0' || strcmp(entry->d_name, oldest) < 0) {
+                snprintf(oldest, sizeof(oldest), "%s", entry->d_name);
+            }
+        }
+        closedir(dir);
+
+        // Within the limit: done
+        if(count <= MAX_PHOTOS) {
+            return;
+        }
+
+        // Over the limit: delete the oldest and check again
+        snprintf(path, sizeof(path), PHOTO_DIR "/%s", oldest);
+        if(unlink(path) == -1) {
+            perror(path);
+            return;
+        }
+    }
 }
 
 static int send_data(int fd, const void *data, size_t len) {
@@ -248,6 +292,7 @@ void* camera_thread(void *arg) {
             continue;
         } else {
             printf("saved photo\n");
+            delete_oldest_photos();
         }
 
         if (send_image(PHONE_IP, PHONE_PORT, path) == 0) {
