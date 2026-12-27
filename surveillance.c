@@ -20,12 +20,28 @@
 #define CLOSE_READINGS_NEEDED 3
 
 #define PHOTO_DIR "/root/surveillance_photos"
-#define MAX_PHOTOS 100
 
-#define PHONE_IP "10.0.0.10"
-#define PHONE_PORT 8456
-#define SEND_ACK_TIMEOUT_SEC 5
 #define SEND_ACK_BYTE 'K'
+
+#define CONFIG_FILE "surveillance.conf"
+
+typedef struct {
+    char   phone_ip[64];
+    int    phone_port;
+    double alert_distance_cm;
+    int    cooldown_sec;
+    int    ack_timeout_sec;
+    int    max_photos;
+} config_t;
+
+static config_t config = {
+    .phone_ip          = "10.0.0.10",
+    .phone_port        = 8456,
+    .alert_distance_cm = 100.0,
+    .cooldown_sec      = 10,
+    .ack_timeout_sec   = 5,
+    .max_photos        = 100,
+};
 
 static sensor_t sensor;
 static camera_t cam;
@@ -70,7 +86,7 @@ static void delete_oldest_photos(void) {
         closedir(dir);
 
         // Within the limit: done
-        if(count <= MAX_PHOTOS) {
+        if(count <= config.max_photos) {
             return;
         }
 
@@ -102,7 +118,7 @@ static int send_data(int fd, const void *data, size_t len) {
 
 static int send_over_socket(int fd, const char *ip, int port, const char *data, size_t size) {
     struct sockaddr_in addr;
-    struct timeval tv = { SEND_ACK_TIMEOUT_SEC, 0 };
+    struct timeval tv = { config.ack_timeout_sec, 0 };
     uint32_t net_size;
     char reply;
     ssize_t n;
@@ -116,7 +132,7 @@ static int send_over_socket(int fd, const char *ip, int port, const char *data, 
         return -1;
     }
 
-    // Timeouts: connect/send and recv never wait more than 5 s
+    // Timeouts: connect/send and recv never wait more than ack_timeout_sec
     if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == -1) {
         return -1;
     }
@@ -241,7 +257,7 @@ void* sensor_thread(void *arg) {
         printf("distance: %.1f cm\n", distance);
 
         // Count close readings in a row; any other reading resets the count
-        if(0 <= distance && distance < 100.0) {
+        if(0 <= distance && distance < config.alert_distance_cm) {
             close_count++;
         } else {
             close_count = 0;
@@ -255,7 +271,7 @@ void* sensor_thread(void *arg) {
             pthread_cond_signal(&cond);
             pthread_mutex_unlock(&lock);
 
-            sleep(10);
+            sleep(config.cooldown_sec);
         }
 
         usleep(100000);
@@ -295,12 +311,12 @@ void* camera_thread(void *arg) {
             delete_oldest_photos();
         }
 
-        if (send_image(PHONE_IP, PHONE_PORT, path) == 0) {
+        if (send_image(config.phone_ip, config.phone_port, path) == 0) {
             printf("OK %s\n", path);
         } else {
             perror("send_image");
             sleep(5);                                       /* FR-09: one retry */
-            if (send_image(PHONE_IP, PHONE_PORT, path) == 0) {
+            if (send_image(config.phone_ip, config.phone_port, path) == 0) {
                 printf("OK %s\n", path);
             } else {
                 perror("send_image");
@@ -312,6 +328,53 @@ void* camera_thread(void *arg) {
     return NULL;
 }
 
+static int load_config(const char *path) {
+    FILE *f;
+    char line[256];
+    char key[64];
+    char value[64];
+
+    f = fopen(path, "r");
+    if(f == NULL) {
+        return -1;
+    }
+
+    // Read the file line by line
+    while(fgets(line, sizeof(line), f) != NULL) {
+
+        // Skip comments and empty lines
+        if(line[0] == '#' || line[0] == '\n') {
+            continue;
+        }
+
+        // Split "key = value" into two strings
+        if(sscanf(line, " %63[^= ] = %63s", key, value) != 2) {
+            printf("config: bad line: %s", line);
+            continue;
+        }
+
+        // Put the value in the matching setting
+        if(strcmp(key, "phone_ip") == 0) {
+            snprintf(config.phone_ip, sizeof(config.phone_ip), "%s", value);
+        } else if(strcmp(key, "phone_port") == 0) {
+            config.phone_port = atoi(value);
+        } else if(strcmp(key, "alert_distance_cm") == 0) {
+            config.alert_distance_cm = atof(value);
+        } else if(strcmp(key, "cooldown_sec") == 0) {
+            config.cooldown_sec = atoi(value);
+        } else if(strcmp(key, "ack_timeout_sec") == 0) {
+            config.ack_timeout_sec = atoi(value);
+        } else if(strcmp(key, "max_photos") == 0) {
+            config.max_photos = atoi(value);
+        } else {
+            printf("config: unknown key: %s\n", key);
+        }
+    }
+
+    fclose(f);
+    return 0;
+}
+
 int main() {
 
     struct sigaction sa;
@@ -319,6 +382,15 @@ int main() {
     sa.sa_handler = signal_handler;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+
+    // Read the settings (keep the defaults if the file is missing)
+    if(load_config(CONFIG_FILE) == -1) {
+        perror(CONFIG_FILE);
+        printf("using default settings\n");
+    }
+    printf("phone %s:%d, alert < %.0f cm, cooldown %d s\n",
+           config.phone_ip, config.phone_port,
+           config.alert_distance_cm, config.cooldown_sec);
 
     // Create the photo folder (fine if it already exists)
     if (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST) {
