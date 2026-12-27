@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <pthread.h>
+#include <syslog.h>
 
 #include "sensor.h"
 #include "camera.h"
@@ -313,14 +314,18 @@ void* camera_thread(void *arg) {
 
         if (send_image(config.phone_ip, config.phone_port, path) == 0) {
             printf("OK %s\n", path);
+            syslog(LOG_INFO, "OK %s", path);
+    
         } else {
             perror("send_image");
             sleep(5);                                       /* FR-09: one retry */
             if (send_image(config.phone_ip, config.phone_port, path) == 0) {
                 printf("OK %s\n", path);
+                syslog(LOG_INFO, "OK %s", path);
             } else {
                 perror("send_image");
                 printf("FAILED %s\n", path);
+                syslog(LOG_ERR,  "FAILED %s", path);
             }
         }
     }
@@ -407,6 +412,8 @@ int main() {
         sensor_destroy(&sensor);
 		return 1;
 	}
+
+    openlog("surveillance", LOG_PID, LOG_LOCAL0);   // once, at start
         
     pthread_t sensor_tid, camera_tid;
     if(pthread_create(&sensor_tid, NULL, sensor_thread, NULL) != 0) {
@@ -422,7 +429,7 @@ int main() {
     pthread_join(sensor_tid, NULL);
     pthread_join(camera_tid, NULL);
     
-    
+    closelog();                                      // once, at exit
     sensor_destroy(&sensor);
 	camera_destroy(&cam);
 
