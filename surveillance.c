@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <syslog.h>
 
+#include "config.h"
 #include "sensor.h"
 #include "camera.h"
 
@@ -24,26 +25,7 @@
 
 #define SEND_ACK_BYTE 'K'
 
-#define CONFIG_FILE "surveillance.conf"
-
-typedef struct {
-    char   phone_ip[64];
-    int    phone_port;
-    double alert_distance_cm;
-    int    cooldown_sec;
-    int    ack_timeout_sec;
-    int    max_photos;
-} config_t;
-
-static config_t config = {
-    .phone_ip          = "10.0.0.10",
-    .phone_port        = 8456,
-    .alert_distance_cm = 100.0,
-    .cooldown_sec      = 10,
-    .ack_timeout_sec   = 5,
-    .max_photos        = 100,
-};
-
+static config_t config;
 static sensor_t sensor;
 static camera_t cam;
 
@@ -333,54 +315,21 @@ void* camera_thread(void *arg) {
     return NULL;
 }
 
-static int load_config(const char *path) {
-    FILE *f;
-    char line[256];
-    char key[64];
-    char value[64];
+int main(int argc, char *argv[]) {
 
-    f = fopen(path, "r");
-    if(f == NULL) {
-        return -1;
+    const char *config_path = CONFIG_DEFAULT_FILE;
+
+    // "-c <path>"" chooses another config file
+    if(argc == 3 && strcmp(argv[1], "-c") == 0) {
+        config_path = argv[2];
     }
 
-    // Read the file line by line
-    while(fgets(line, sizeof(line), f) != NULL) {
-
-        // Skip comments and empty lines
-        if(line[0] == '#' || line[0] == '\n') {
-            continue;
-        }
-
-        // Split "key = value" into two strings
-        if(sscanf(line, " %63[^= ] = %63s", key, value) != 2) {
-            printf("config: bad line: %s", line);
-            continue;
-        }
-
-        // Put the value in the matching setting
-        if(strcmp(key, "phone_ip") == 0) {
-            snprintf(config.phone_ip, sizeof(config.phone_ip), "%s", value);
-        } else if(strcmp(key, "phone_port") == 0) {
-            config.phone_port = atoi(value);
-        } else if(strcmp(key, "alert_distance_cm") == 0) {
-            config.alert_distance_cm = atof(value);
-        } else if(strcmp(key, "cooldown_sec") == 0) {
-            config.cooldown_sec = atoi(value);
-        } else if(strcmp(key, "ack_timeout_sec") == 0) {
-            config.ack_timeout_sec = atoi(value);
-        } else if(strcmp(key, "max_photos") == 0) {
-            config.max_photos = atoi(value);
-        } else {
-            printf("config: unknown key: %s\n", key);
-        }
+    // Built-in defaults first, then the file overrides them
+    config_defaults(&config);
+    if(config_load(&config, config_path) == -1) {
+        perror(config_path);
+        printf("using default settings\n");
     }
-
-    fclose(f);
-    return 0;
-}
-
-int main() {
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -388,11 +337,6 @@ int main() {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    // Read the settings (keep the defaults if the file is missing)
-    if(load_config(CONFIG_FILE) == -1) {
-        perror(CONFIG_FILE);
-        printf("using default settings\n");
-    }
     printf("phone %s:%d, alert < %.0f cm, cooldown %d s\n",
            config.phone_ip, config.phone_port,
            config.alert_distance_cm, config.cooldown_sec);
