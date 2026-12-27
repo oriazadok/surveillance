@@ -3,10 +3,10 @@ CFLAGS = -Wall -Werror
 
 all: surveillance sensor_test camera_test
 
-surveillance: surveillance.o config.o sensor.o camera.o
-	$(CC) $(CFLAGS) -o surveillance surveillance.o config.o  sensor.o  camera.o -lgpiod -pthread
+surveillance: surveillance.o config.o sensor.o camera.o sender.o
+	$(CC) $(CFLAGS) -o surveillance surveillance.o config.o  sensor.o  camera.o sender.o -lgpiod -pthread
 
-surveillance.o: config.h sensor.h camera.h surveillance.c
+surveillance.o: config.h sensor.h camera.h sender.h surveillance.c
 	$(CC) $(CFLAGS) -c surveillance.c
 
 sensor_test: sensor_test.o sensor.o
@@ -29,6 +29,9 @@ sensor.o: sensor.h sensor.c
 
 camera.o: camera.h camera.c
 	$(CC) $(CFLAGS) -c camera.c
+
+sender.o: sender.h sender.c
+	$(CC) $(CFLAGS) -c sender.c
 
 clean: 
 	rm -f surveillance sensor_test camera_test *.o
