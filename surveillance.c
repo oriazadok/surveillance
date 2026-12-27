@@ -96,7 +96,6 @@ void* sensor_thread(void *arg) {
     while(running) {
         
         distance = sensor_measure(&sensor);
-        printf("distance: %.1f cm\n", distance);
 
         // Count close readings in a row; any other reading resets the count
         if(0 <= distance && distance < config.alert_distance_cm) {
@@ -149,23 +148,19 @@ void* camera_thread(void *arg) {
             perror("camera_capture");
             continue;
         } else {
-            printf("saved photo\n");
             delete_oldest_photos();
         }
 
         if (send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
-            printf("OK %s\n", path);
             syslog(LOG_INFO, "OK %s", path);
     
         } else {
             perror("send_image");
             sleep(5);                                       /* FR-09: one retry */
             if (send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
-                printf("OK %s\n", path);
                 syslog(LOG_INFO, "OK %s", path);
             } else {
                 perror("send_image");
-                printf("FAILED %s\n", path);
                 syslog(LOG_ERR,  "FAILED %s", path);
             }
         }
