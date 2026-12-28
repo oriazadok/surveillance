@@ -19,7 +19,7 @@
 
 #define CLOSE_READINGS_NEEDED 3
 
-#define PHOTO_DIR "/root/surveillance_photos"
+#define PHOTO_DIR "/var/surveillance/photos"
 
 static pthread_mutex_t beat_lock = PTHREAD_MUTEX_INITIALIZER;
 static time_t sensor_beat;
@@ -323,8 +323,10 @@ int main(int argc, char *argv[]) {
            config.phone_ip, config.phone_port,
            config.alert_distance_cm, config.cooldown_sec);
 
-    // Create the photo folder (fine if it already exists)
-    if (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST) {
+
+    // Create the data folders (fine if they already exist)
+    if((mkdir("/var/surveillance", 0755) == -1 && errno != EEXIST) ||
+       (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST)) {
         perror(PHOTO_DIR);
         return 1;
     }
