@@ -5,7 +5,7 @@
 #include "config.h"
 
 void config_defaults(config_t *cfg) {
-    snprintf(cfg->phone_ip, sizeof(cfg->phone_ip), "%s", "172.20.10.10");
+    snprintf(cfg->phone_ip, sizeof(cfg->phone_ip), "%s", "172.20.10.9");
     cfg->phone_port        = 8456;
     cfg->alert_distance_cm = 100.0;
     cfg->cooldown_sec      = 10;
