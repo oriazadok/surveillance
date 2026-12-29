@@ -19,7 +19,7 @@
 
 #define CLOSE_READINGS_NEEDED 3
 
-#define PHOTO_DIR "/var/surveillance/photos"
+#define PHOTO_DIR "/var/lib/surveillance/photos"
 
 static pthread_mutex_t beat_lock = PTHREAD_MUTEX_INITIALIZER;
 static time_t sensor_beat;
@@ -325,7 +325,7 @@ int main(int argc, char *argv[]) {
 
 
     // Create the data folders (fine if they already exist)
-    if((mkdir("/var/surveillance", 0755) == -1 && errno != EEXIST) ||
+    if((mkdir("/var/lib/surveillance", 0755) == -1 && errno != EEXIST) ||
        (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST)) {
         perror(PHOTO_DIR);
         return 1;
