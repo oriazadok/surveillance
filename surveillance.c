@@ -2,15 +2,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <time.h>
-#include <sys/stat.h>
 #include <errno.h>
 #include <signal.h>
 #include <pthread.h>
 #include <syslog.h>
 
 #include "config.h"
+#include "photos.h"
 #include "sensor.h"
 #include "camera.h"
 #include "sender.h"
@@ -18,8 +17,6 @@
 #define WATCHDOG_TIMEOUT_SEC 20
 
 #define CLOSE_READINGS_NEEDED 3
-
-#define PHOTO_DIR "/var/lib/surveillance/photos"
 
 static pthread_mutex_t beat_lock = PTHREAD_MUTEX_INITIALIZER;
 static time_t sensor_beat;
@@ -69,61 +66,7 @@ static void set_camera_busy(int busy) {
     pthread_mutex_unlock(&beat_lock);
 }
 
-static void delete_oldest_photos(void) {
-    DIR *dir;
-    struct dirent *entry;
-    char oldest[256];
-    char path[300];
-    int count;
-
-    while(1) {
-        dir = opendir(PHOTO_DIR);
-        if(dir == NULL) {
-            perror(PHOTO_DIR);
-            return;
-        }
-
-        // Count the photos and find the oldest one
-        count = 0;
-        oldest[0] = '\0';
-        while((entry = readdir(dir)) != NULL) {
-            if(strstr(entry->d_name, ".jpg") == NULL) {
-                continue;                       // not a photo (".", "..", others)
-            }
-            count++;
-            if(oldest[0] == '\0' || strcmp(entry->d_name, oldest) < 0) {
-                snprintf(oldest, sizeof(oldest), "%s", entry->d_name);
-            }
-        }
-        closedir(dir);
-
-        // Within the limit: done
-        if(count <= config.max_photos) {
-            return;
-        }
-
-        // Over the limit: delete the oldest and check again
-        snprintf(path, sizeof(path), PHOTO_DIR "/%s", oldest);
-        if(unlink(path) == -1) {
-            perror(path);
-            return;
-        }
-    }
-}
-
-static void make_photo_path(char *path, size_t size) {
-    time_t now = time(NULL);          /* seconds since 1970 */
-    struct tm tm;
-
-    localtime_r(&now, &tm);           /* convert to date fields */
-    snprintf(path, size, PHOTO_DIR "/%04d%02d%02d_%02d%02d%02d.jpg",
-            tm.tm_year + 1900,       /* years since 1900 */
-            tm.tm_mon + 1,           /* months are 0-11 */
-            tm.tm_mday,
-            tm.tm_hour, tm.tm_min, tm.tm_sec);
-}
-
-void* sensor_thread(void *arg) {
+static void* sensor_thread(void *arg) {
 
     double distance;
     int close_count = 0;
@@ -170,12 +113,12 @@ static void handle_alert(void) {
     char path[64] = { 0 };
 
     // Capture the photo, then keep at most max_photos
-    make_photo_path(path, sizeof(path));
+    photos_make_path(path, sizeof(path));
     if(camera_capture(&cam, path) == -1) {
         perror("camera_capture");
         return;
     }
-    delete_oldest_photos();
+    photos_delete_oldest(config.max_photos);
 
     // Send it to the phone
     heartbeat(&camera_beat);
@@ -199,13 +142,13 @@ static void unlock_mutex(void *arg) {
 }
 
 
-void* camera_thread(void *arg) {
+static void* camera_thread(void *arg) {
 
     while(running) {
 
         pthread_mutex_lock(&lock);
 	    pthread_cleanup_push(unlock_mutex, &lock);
-        while (!triggered && running) {
+        while(!triggered && running) {
             pthread_cond_wait(&cond, &lock);
         }
         triggered = 0;
@@ -224,15 +167,15 @@ void* camera_thread(void *arg) {
     return NULL;
 }
 
-/* Watchdog: stop the stuck sensor thread, reset the sensor, start a new thread.
- * Returns 0 on success, -1 if the sensor or the thread cannot be restarted. */
+// Watchdog: stop the stuck sensor thread, reset the sensor, start a new thread.
+// Returns 0 on success, -1 if the sensor or the thread cannot be restarted.
 static int restart_sensor_thread(void) {
     pthread_cancel(sensor_tid);
     pthread_join(sensor_tid, NULL);
     sensor_alive = 0;
 
     sensor_destroy(&sensor);
-    if(sensor_init(&sensor, 0, 0) == -1) {
+    if(sensor_init(&sensor) == -1) {
         return -1;
     }
 
@@ -244,8 +187,8 @@ static int restart_sensor_thread(void) {
     return 0;
 }
 
-/* Watchdog: stop the stuck camera thread, reset the camera, start a new thread.
- * Returns 0 on success, -1 if the camera or the thread cannot be restarted. */
+// Watchdog: stop the stuck camera thread, reset the camera, start a new thread.
+// Returns 0 on success, -1 if the camera or the thread cannot be restarted.
 static int restart_camera_thread(void) {
     pthread_cancel(camera_tid);
     pthread_join(camera_tid, NULL);     // if it held the lock, unlock_mutex released it
@@ -325,13 +268,12 @@ int main(int argc, char *argv[]) {
 
 
     // Create the data folders (fine if they already exist)
-    if((mkdir("/var/lib/surveillance", 0755) == -1 && errno != EEXIST) ||
-       (mkdir(PHOTO_DIR, 0755) == -1 && errno != EEXIST)) {
+    if(photos_init() == -1) {
         perror(PHOTO_DIR);
         return 1;
     }
 
-    if(sensor_init(&sensor, 0, 0) == -1) {
+    if(sensor_init(&sensor) == -1) {
         perror("sensor_init");
         return 1;
     }
