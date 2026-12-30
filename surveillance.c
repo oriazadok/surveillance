@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
-#include <errno.h>
 #include <signal.h>
 #include <pthread.h>
 #include <syslog.h>
@@ -14,30 +13,33 @@
 #include "camera.h"
 #include "sender.h"
 
-#define WATCHDOG_TIMEOUT_SEC 20
+#define WATCHDOG_TIMEOUT_SEC 20         // a thread silent this long is stuck
+#define CLOSE_READINGS_NEEDED 3         // close readings in a row for an alert
 
-#define CLOSE_READINGS_NEEDED 3
+// Set to 0 by SIGINT / SIGTERM: every loop stops
+static int running = 1;
 
-static pthread_mutex_t beat_lock = PTHREAD_MUTEX_INITIALIZER;
-static time_t sensor_beat;
-static time_t camera_beat;
-static int camera_busy;
-
+// Settings and devices
 static config_t config;
 static sensor_t sensor;
 static camera_t cam;
 
+// Threads
 static pthread_t sensor_tid;
 static pthread_t camera_tid;
-
 static int sensor_alive;            // 1 while sensor_tid is a running thread
 static int camera_alive;            // 1 while camera_tid is a running thread
 
-static int running = 1;
+// Alert: the sensor thread sets triggered, the camera thread waits on cond
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static int triggered;
 
+// Watchdog: last "I'm alive" time of each thread (protected by beat_lock)
+static pthread_mutex_t beat_lock = PTHREAD_MUTEX_INITIALIZER;
+static time_t sensor_beat;
+static time_t camera_beat;
+static int camera_busy;             // 1 while the camera thread handles an alert
 
 static void signal_handler(int sig) {
     (void)sig;
@@ -66,6 +68,45 @@ static void set_camera_busy(int busy) {
     pthread_mutex_unlock(&beat_lock);
 }
 
+// Take a photo, keep the newest max_photos, send it to the phone (one retry)
+static void handle_alert(void) {
+    char path[64] = { 0 };
+
+    // Capture the photo, then keep at most max_photos
+    photos_make_path(path, sizeof(path));
+    if(camera_capture(&cam, path) == -1) {
+        perror("camera_capture");
+        return;
+    }
+    photos_delete_oldest(config.max_photos);
+
+    // Send it to the phone
+    heartbeat(&camera_beat);
+    if(send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
+        syslog(LOG_INFO, "OK %s", path);
+        return;
+    }
+
+    // Failed to send, wait (the app or Wi-Fi may be restarting) and try once more
+    sleep(5);
+    heartbeat(&camera_beat);
+    if(send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
+        syslog(LOG_INFO, "OK %s", path);
+    } else {
+        syslog(LOG_ERR, "FAILED %s", path);
+    }
+}
+
+// Cleanup handler: if the thread is cancelled while holding the lock, release it
+static void unlock_mutex(void *arg) {
+    pthread_mutex_unlock((pthread_mutex_t *)arg);
+}
+
+///////////////////////////
+// Threads
+///////////////////////////
+
+// Measure every ~100 ms; 3 close readings in a row raise an alert
 static void* sensor_thread(void *arg) {
 
     double distance;
@@ -102,6 +143,7 @@ static void* sensor_thread(void *arg) {
         usleep(100000);
     }
 
+    // Wake the camera thread, so it sees running == 0 and exits
     pthread_mutex_lock(&lock);
     pthread_cond_signal(&cond);
     pthread_mutex_unlock(&lock);
@@ -109,51 +151,21 @@ static void* sensor_thread(void *arg) {
     return NULL;
 }
 
-static void handle_alert(void) {
-    char path[64] = { 0 };
-
-    // Capture the photo, then keep at most max_photos
-    photos_make_path(path, sizeof(path));
-    if(camera_capture(&cam, path) == -1) {
-        perror("camera_capture");
-        return;
-    }
-    photos_delete_oldest(config.max_photos);
-
-    // Send it to the phone
-    heartbeat(&camera_beat);
-    if(send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
-        syslog(LOG_INFO, "OK %s", path);
-        return;
-    }
-
-    sleep(5);
-    heartbeat(&camera_beat);
-    if(send_image(config.phone_ip, config.phone_port, config.ack_timeout_sec, path) == 0) {
-        syslog(LOG_INFO, "OK %s", path);
-    } else {
-        syslog(LOG_ERR, "FAILED %s", path);
-    }
-}
-
-// Cleanup handler: if the thread is cancelled while holding the lock, release it
-static void unlock_mutex(void *arg) {
-    pthread_mutex_unlock((pthread_mutex_t *)arg);
-}
-
-
+// Wait for an alert, then take and send the photo
 static void* camera_thread(void *arg) {
 
     while(running) {
 
         pthread_mutex_lock(&lock);
 	    pthread_cleanup_push(unlock_mutex, &lock);
+	// Loop: cond_wait can return even without an alert, so check triggered again
         while(!triggered && running) {
             pthread_cond_wait(&cond, &lock);
         }
         triggered = 0;
-	    pthread_cleanup_pop(1);                 // 1 = run it now: unlock
+	    pthread_cleanup_pop(1); // 1 = run it now: unlock
 
+	    // Shutting down: leave now, so no false alert (photo) is sent
         if(!running) {
             break;
         }
@@ -166,6 +178,10 @@ static void* camera_thread(void *arg) {
 
     return NULL;
 }
+
+///////////////////////////
+// Watchdog
+///////////////////////////
 
 // Watchdog: stop the stuck sensor thread, reset the sensor, start a new thread.
 // Returns 0 on success, -1 if the sensor or the thread cannot be restarted.
@@ -194,12 +210,12 @@ static int restart_camera_thread(void) {
     pthread_join(camera_tid, NULL);     // if it held the lock, unlock_mutex released it
     camera_alive = 0;
 
-    set_camera_busy(0);
     camera_destroy(&cam);
     if(camera_init(&cam) == -1) {
         return -1;
     }
-
+    
+    set_camera_busy(0);
     if(pthread_create(&camera_tid, NULL, camera_thread, NULL) != 0) {
         return -1;
     }
@@ -207,7 +223,7 @@ static int restart_camera_thread(void) {
     return 0;
 }
 
-/* Watchdog check: returns 0 if all is fine (or a thread was restarted), -1 if a restart failed */
+// Watchdog check: returns 0 if all is fine (or a thread was restarted), -1 if a restart failed
 static int watchdog_check(void) {
     time_t now = now_sec();
     time_t sensor_age;
@@ -262,11 +278,6 @@ int main(int argc, char *argv[]) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    printf("phone %s:%d, alert < %.0f cm, cooldown %d s\n",
-           config.phone_ip, config.phone_port,
-           config.alert_distance_cm, config.cooldown_sec);
-
-
     // Create the data folders (fine if they already exist)
     if(photos_init() == -1) {
         perror(PHOTO_DIR);
@@ -277,6 +288,7 @@ int main(int argc, char *argv[]) {
         perror("sensor_init");
         return 1;
     }
+
     if(camera_init(&cam) == -1) {
 		perror("camera_init");
         sensor_destroy(&sensor);
@@ -306,7 +318,8 @@ int main(int argc, char *argv[]) {
     while(running) {
         sleep(1);
         if(watchdog_check() == -1) {
-            exit_code = 1;              // a restart failed: exit, monit restarts the program
+            // A thread restart failed: exit, monit restarts the program
+            exit_code = 1;
             break;
         }
     }
@@ -321,7 +334,8 @@ int main(int argc, char *argv[]) {
         pthread_join(camera_tid, NULL);
     }
     
-    closelog();                                      // once, at exit
+    // Clean up
+    closelog();                                      
     sensor_destroy(&sensor);
 	camera_destroy(&cam);
 
