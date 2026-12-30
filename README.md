@@ -40,7 +40,8 @@ and joined, and the camera and GPIO are closed.
 
 | File | What it does |
 |---|---|
-| `surveillance.c` | `main`, the two threads, the watchdog, photo names and the photo limit |
+| `surveillance.c` | `main`, the two threads and the watchdog |
+| `photos.c` / `photos.h` | the photo folder: create it, name new photos, keep only the newest `max_photos` |
 | `sensor.c` / `sensor.h` | HC-SR04 driver (libgpiod): distance in cm, with timeouts |
 | `camera.c` / `camera.h` | USB camera driver (V4L2, mmap buffers): take one JPEG photo |
 | `sender.c` / `sender.h` | send one photo to the phone over TCP |
